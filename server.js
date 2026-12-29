@@ -2,7 +2,10 @@ const { WebSocketServer, WebSocket } = require('ws');
 
 // Railway automatically injects the PORT environment variable
 const PORT = process.env.PORT || 8080;
-const wss = new WebSocketServer({ port: PORT });
+// Every message is a small JSON object; anything bigger closes the connection
+const wss = new WebSocketServer({ port: PORT, maxPayload: 4096 });
+// code -> { host, guest, version }. The room lasts as long as its host is
+// connected; the guest can leave and someone else can join in their place.
 const rooms = new Map();
 
 function generateRoomCode() {
@@ -18,6 +21,29 @@ function safeSend(ws, data) {
         ws.send(JSON.stringify(data), (err) => {
             if (err) console.error('Failed to send message:', err.message);
         });
+    }
+}
+
+// `reason` is for the game to translate; `message` is for builds that don't know it
+function sendError(ws, reason, message) {
+    safeSend(ws, { type: 'error', reason, message });
+}
+
+// Takes the player out of their room (if any) and tells the other player.
+// `closed` in player_left means the room is gone, because the host left it.
+function leaveRoom(ws) {
+    const room = rooms.get(ws.roomCode);
+    const code = ws.roomCode;
+    ws.roomCode = null;
+    if (!room) return;
+
+    if (ws === room.host) {
+        rooms.delete(code);
+        if (room.guest) room.guest.roomCode = null;
+        safeSend(room.guest, { type: 'player_left', closed: true });
+    } else {
+        room.guest = null;
+        safeSend(room.host, { type: 'player_left', closed: false });
     }
 }
 
@@ -44,28 +70,37 @@ wss.on('connection', (ws) => {
         } catch (e) { 
             return; // Ignore malformed JSON
         }
+        if (data === null || typeof data !== 'object') return;
 
         switch (data.type) {
             case 'create_room': {
+                leaveRoom(ws);
                 let code = generateRoomCode();
                 while (rooms.has(code)) code = generateRoomCode();
                 
-                rooms.set(code, { host: ws, guest: null });
+                rooms.set(code, { host: ws, guest: null, version: data.version ?? 0 });
                 ws.roomCode = code;
                 safeSend(ws, { type: 'room_created', code });
                 break;
             }
 
             case 'join_room': {
-                const code = data.code?.toUpperCase();
+                leaveRoom(ws);
+                const code = String(data.code ?? '').toUpperCase();
                 const room = rooms.get(code);
 
                 if (!room) {
-                    safeSend(ws, { type: 'error', message: 'Room not found.' });
+                    sendError(ws, 'room_not_found', 'Room not found.');
                     return;
                 }
                 if (room.guest !== null) {
-                    safeSend(ws, { type: 'error', message: 'Room is full.' });
+                    sendError(ws, 'room_full', 'Room is full.');
+                    return;
+                }
+                // Builds that speak different protocols can't play each other.
+                // Builds from before versions existed send none, and count as 0.
+                if (room.version !== (data.version ?? 0)) {
+                    sendError(ws, 'version_mismatch', 'Your game versions do not match.');
                     return;
                 }
 
@@ -77,6 +112,14 @@ wss.on('connection', (ws) => {
                 break;
             }
 
+            case 'leave_room':
+                leaveRoom(ws);
+                break;
+
+            // Everything the two games say to each other goes in `relay`, which is
+            // passed on unread, so new features don't need changes here. The other
+            // types are what builds without a lobby use.
+            case 'relay':
             case 'game_setup':
             case 'move':
             case 'resign': {
@@ -90,18 +133,7 @@ wss.on('connection', (ws) => {
         }
     });
 
-    ws.on('close', () => {
-        if (!ws.roomCode || !rooms.has(ws.roomCode)) return;
-
-        const room = rooms.get(ws.roomCode);
-        const opponent = (ws === room.host) ? room.guest : room.host;
-
-        // Notify the remaining player that their opponent left
-        safeSend(opponent, { type: 'player_left' });
-
-        // Clean up room from memory
-        rooms.delete(ws.roomCode);
-    });
+    ws.on('close', () => leaveRoom(ws));
 });
 
 // Server-level error handler
