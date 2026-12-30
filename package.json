@@ -4,7 +4,7 @@
   "description": "Fairy chess WebSocket relay",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --max-semi-space-size=1 server.js",
     "test": "node test.js"
   },
   "dependencies": {

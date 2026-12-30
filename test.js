@@ -34,7 +34,7 @@ async function connect() {
 }
 
 async function main() {
-    const host = await connect();
+    let host = await connect();
     let guest = await connect();
 
     // Junk must not take the server down
@@ -98,6 +98,17 @@ async function main() {
     // Joining your own room just closes it
     oldHost.send({ type: 'join_room', code: oldCode });
     assert.strictEqual((await oldHost.next()).reason, 'room_not_found');
+
+    // A player who stops reading is dropped instead of filling the server's memory
+    host = await connect();
+    host.send({ type: 'create_room' });
+    guest.send({ type: 'join_room', code: (await host.next()).code });
+    await guest.next();
+    await host.next();
+    guest.ws._socket.pause();
+    const big = { type: 'relay', data: 'x'.repeat(4000) };
+    for (let i = 0; i < 5000; i++) host.send(big); // well past what the OS buffers
+    assert.deepStrictEqual(await host.next(), { type: 'player_left', closed: false });
 }
 
 const server = spawn(process.execPath, [`${__dirname}/server.js`], { env: { ...process.env, PORT }, stdio: ['ignore', 'pipe', 'inherit'] });

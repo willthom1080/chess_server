@@ -7,6 +7,9 @@ const wss = new WebSocketServer({ port: PORT, maxPayload: 4096 });
 // code -> { host, guest, version }. The room lasts as long as its host is
 // connected; the guest can leave and someone else can join in their place.
 const rooms = new Map();
+// Unsent bytes we'll hold for one player. Messages to a player who has stopped
+// reading (dead wifi, suspended game) pile up in memory until they catch up.
+const MAX_BUFFERED = 64 * 1024;
 
 function generateRoomCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -18,6 +21,8 @@ function generateRoomCode() {
 // Helper to safely send JSON messages without throwing errors if the socket closed
 function safeSend(ws, data) {
     if (ws && ws.readyState === WebSocket.OPEN) {
+        // Too far behind: drop them, which also tells their opponent
+        if (ws.bufferedAmount > MAX_BUFFERED) return ws.terminate();
         ws.send(JSON.stringify(data), (err) => {
             if (err) console.error('Failed to send message:', err.message);
         });
